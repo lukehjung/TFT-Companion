@@ -35,14 +35,12 @@ impl std::fmt::Debug for ApiMode {
     }
 }
 
-pub const DEFAULT_RIOT_PROXY_URL: &str = "https://hexforge-riot-proxy.hungkb16.workers.dev";
-
 impl ApiMode {
     /// Auto-detect mode from environment:
     /// 1. If `USE_MOCK=true` → Mock
     /// 2. If `RIOT_PROXY_URL` is set → Proxy
     /// 3. If `RGAPI_KEY` is set → Direct
-    /// 4. Otherwise → Default Cloudflare Worker Proxy (safe keyless prod fallback)
+    /// 4. Otherwise → Mock (never fall back to a third-party proxy)
     pub fn from_env() -> Self {
         if std::env::var("USE_MOCK").unwrap_or_default() == "true" {
             return Self::Mock;
@@ -53,21 +51,19 @@ impl ApiMode {
             }
         }
         if let Ok(key) = std::env::var("RGAPI_KEY") {
-            if !key.is_empty() && key != "your_r...n" {
+            if !key.is_empty() && key != "your_riot_api_key_here" {
                 let region = std::env::var("RIOT_REGION")
                     .ok()
                     .filter(|r| !r.trim().is_empty() && !r.eq_ignore_ascii_case("auto"))
-                    .unwrap_or_else(|| "asia".into());
+                    .unwrap_or_else(|| "americas".into());
                 let platform = std::env::var("RIOT_PLATFORM")
                     .ok()
                     .filter(|p| !p.trim().is_empty() && !p.eq_ignore_ascii_case("auto"))
-                    .unwrap_or_else(|| "vn2".into());
+                    .unwrap_or_else(|| "na1".into());
                 return Self::Direct { api_key: key, region, platform };
             }
         }
-        Self::Proxy {
-            proxy_base: DEFAULT_RIOT_PROXY_URL.to_string(),
-        }
+        Self::Mock
     }
 }
 
@@ -271,6 +267,7 @@ pub fn platform_to_account_region(platform: &str) -> &'static str {
 // ── API Client ────────────────────────────────────────────
 
 static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+static RIOT_KEY_EXPIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP_CLIENT
@@ -311,13 +308,17 @@ impl RiotApiClient {
     }
 
     /// GET that respects Riot's rate limit: a 429 is retried after `Retry-After` when that is
-    /// short, and every request to the same host holds off until then.
+    /// short, and every request to the same host holds off until then. If a Direct API key
+    /// returns 401/403 (expired or invalid), further Riot API calls are disabled cleanly.
     async fn send_get(
         &self,
         url: &str,
         api_key: Option<&str>,
         proxy_target: Option<&str>,
     ) -> Result<reqwest::Response, Box<dyn std::error::Error>> {
+        if api_key.is_some() && RIOT_KEY_EXPIRED.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Riot API key expired or invalid; Riot API calls disabled".into());
+        }
         let host = url_host(proxy_target.unwrap_or(url));
         let mut attempt = 0;
         loop {
@@ -328,6 +329,24 @@ impl RiotApiClient {
                 tokio::time::sleep(wait).await;
             }
             let resp = self.send_get_once(url, api_key, proxy_target).await?;
+            if api_key.is_some()
+                && matches!(
+                    resp.status(),
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                )
+            {
+                if !RIOT_KEY_EXPIRED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::hlog!(
+                        "Riot API key rejected (HTTP {}); disabling further Riot API calls until restart",
+                        resp.status().as_u16()
+                    );
+                }
+                return Err(format!(
+                    "Riot API key expired or invalid (HTTP {}); Riot API calls disabled",
+                    resp.status().as_u16()
+                )
+                .into());
+            }
             if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
                 return Ok(resp);
             }

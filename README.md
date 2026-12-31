@@ -1,5 +1,7 @@
 # HexForge Companion
 
+> **Fork Attribution:** This repository is a personal fork of [hungp1601/TFT-Companion](https://github.com/hungp1601/TFT-Companion) (**HexForge Companion**), originally created by [@hungp1601](https://github.com/hungp1601) / HexForge Team and licensed under the [MIT License](LICENSE). All credit for the original application belongs to the upstream author.
+
 A Teamfight Tactics companion for macOS: meta rankings, a team builder, match history, and an overlay that works over fullscreen TFT. It does not need Overwolf.
 
 **English** | [Tiếng Việt](README.vi.md) · **[Download for macOS (.dmg)](https://github.com/hungp1601/TFT-Companion/releases/latest)** · [All releases](https://github.com/hungp1601/TFT-Companion/releases) · [Install guide](#quick-start-macos)
